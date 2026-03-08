@@ -1,0 +1,7 @@
+streamlit>=1.36
+pandas>=2.2
+numpy>=2.0
+plotly>=5.18
+networkx>=3.2
+scikit-learn>=1.5
+faker>=22.6
