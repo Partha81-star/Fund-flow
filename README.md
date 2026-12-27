@@ -4,6 +4,8 @@
 
 An investigation workbench for money-mule and layered transaction networks, built for TechFiesta 2027, problem statement **FT-04** (team Neural_Mavericks). Accounts and transfers go in; ranked, explained cases come out.
 
+**Live demo:** https://fundflow-ft04.vercel.app (synthetic data; decisions stay in your browser; CSV upload works when run locally)
+
 ## Run it
 
 ```bash
