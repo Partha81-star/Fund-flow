@@ -1,5 +1,6 @@
 """HTTP API over the detection engine. It also serves the built React app."""
 import io
+import os
 import threading
 import uuid
 from functools import lru_cache
@@ -22,11 +23,14 @@ from utils.loader import derive_accounts, load_transactions
 
 MAX_UPLOAD = 50 * 1024 * 1024
 MAX_UPLOADS_KEPT = 3
+# Public demo (Vercel): many short-lived instances and no login, so nothing is stored on the server.
+PUBLIC = bool(os.environ.get("VERCEL") or os.environ.get("PUBLIC_DEMO"))
 DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"
 
 app = FastAPI(title="Fund Flow Intelligence API")
 # Local tool: refuse other host names, which blocks DNS-rebinding from a web page.
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"]
+                   + (["*.vercel.app"] if PUBLIC else []))
 audit = AuditLog()
 audit_lock = threading.Lock()
 uploads = {}
@@ -49,6 +53,7 @@ def dataset(ds):
 @lru_cache(maxsize=8)
 def analyse(ds, threshold):
     data = dataset(ds)
+    threshold = min(max(threshold, 10_000), 1_000_000)
     detector = FraudDetector(data["tx"], data["accounts"], Config(review_threshold=threshold))
     scores = detector.detect_fraud()
     return scores, build_cases(data["tx"], scores), detector.suppressed
@@ -97,6 +102,11 @@ def summary(case):
     return {"case_id": case["case_id"], "rank": case["rank"], "level": case["level"],
             "score": case["score"], "accounts": len(case["accounts"]), "value": case["value"],
             "signals": case["signals"]}
+
+
+@app.get("/api/config")
+def config():
+    return {"public": PUBLIC}
 
 
 @app.get("/api/overview")
@@ -160,12 +170,19 @@ class Decision(BaseModel):
     decision: str
     reason: str = Field("", max_length=1000)
     analyst: str = Field("analyst", max_length=80)
+    previous: str = Field("0" * 64, max_length=64)  # public demo: last hash in the browser's log
+
+
+class Trail(BaseModel):
+    entries: list[dict] = Field(max_length=500)
 
 
 @app.post("/api/cases/{case_id}/decision")
 def decide(case_id: str, body: Decision, ds: str = "demo", threshold: int = 50_000):
     find_case(ds, threshold, case_id)
     try:
+        if PUBLIC:
+            return audit.make_entry(case_id, body.decision, body.reason, body.analyst, body.previous)
         with audit_lock:
             return audit.record(case_id, body.decision, body.reason, body.analyst)
     except ValueError as error:
@@ -228,8 +245,15 @@ def audit_trail():
     return {"valid": audit.verify(), "entries": audit.entries() if audit.verify() else []}
 
 
+@app.post("/api/audit/verify")
+def verify_trail(body: Trail):
+    return {"valid": audit.verify_chain(body.entries)}
+
+
 @app.post("/api/upload")
 def upload(file: UploadFile):
+    if PUBLIC:
+        raise HTTPException(403, "Upload is switched off on the public demo. Run the app locally to use your own file.")
     content = file.file.read(MAX_UPLOAD + 1)
     if len(content) > MAX_UPLOAD:
         raise HTTPException(413, "The file is larger than 50 MB.")

@@ -1,8 +1,18 @@
-import { Loading, Table, useApi, when } from '../lib.jsx'
+import { useEffect, useState } from 'react'
+import { Loading, localTrail, post, Table, useApi, useSettings, when } from '../lib.jsx'
 
 export default function Audit() {
+  const { isPublic } = useSettings()
   const state = useApi('/api/audit', {})
-  const d = state.data
+  const [local, setLocal] = useState(null)
+  useEffect(() => {
+    if (!isPublic) return
+    const entries = localTrail.read()
+    post('/api/audit/verify', {}, { entries })
+      .then(({ valid }) => setLocal({ valid, entries: valid ? entries : [] }))
+      .catch(() => setLocal({ valid: false, entries: [] }))
+  }, [isPublic])
+  const d = isPublic ? local : state.data
   if (!d) return <Loading state={state} />
   return (
     <>

@@ -1,0 +1,8 @@
+frontend/node_modules
+frontend/src
+tests
+docs
+scripts
+data
+__pycache__
+.pytest_cache

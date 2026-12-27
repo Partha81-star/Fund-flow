@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { NavLink, Route, Routes, useNavigate } from 'react-router-dom'
-import { request, Settings } from './lib.jsx'
+import { request, Settings, useApi } from './lib.jsx'
 import Overview from './pages/Overview.jsx'
 import CaseFile from './pages/CaseFile.jsx'
 import Network from './pages/Network.jsx'
@@ -22,6 +22,7 @@ export default function App() {
   const [upload, setUpload] = useState({ busy: false, error: '' })
   const [chat, setChat] = useState([])
   const navigate = useNavigate()
+  const isPublic = useApi('/api/config', {}).data?.public ?? false
 
   const applyThreshold = () => {
     const value = Math.min(1000000, Math.max(10000, Math.round(Number(draft) || 50000)))
@@ -48,7 +49,7 @@ export default function App() {
   }
 
   return (
-    <Settings.Provider value={{ query: { ds, threshold, mask }, analyst, chat, setChat }}>
+    <Settings.Provider value={{ query: { ds, threshold, mask }, analyst, chat, setChat, isPublic }}>
       <aside>
         <div className="brand">
           <svg width="34" height="34" viewBox="0 0 40 40">
@@ -60,11 +61,15 @@ export default function App() {
         </div>
         <nav>{PAGES.map(([to, name]) => <NavLink key={to} to={to} end={to === '/'}>{name}</NavLink>)}</nav>
         <div className="settings">
+          {isPublic ? (
+            <small>Public demo on synthetic data. Decisions stay in your browser. CSV upload works when run locally.</small>
+          ) : (<>
           <label className="file">
             {upload.busy ? 'Analysing…' : 'Upload transfers (CSV)'}
             <input type="file" accept=".csv" onChange={load} disabled={upload.busy} />
           </label>
           <small>txn_id, timestamp, sender, receiver, amount, channel</small>
+          </>)}
           {upload.error && <div className="note bad">{upload.error}</div>}
           {ds !== 'demo' && <button className="ghost" onClick={() => { setDs('demo'); setChat([]) }}>Back to demo data</button>}
           <label>Structuring threshold (₹)

@@ -96,29 +96,43 @@ class AuditLog:
         body = {k: v for k, v in entry.items() if k != "hash"}
         return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
-    def record(self, case_id, decision, reason, analyst):
+    @classmethod
+    def make_entry(cls, case_id, decision, reason, analyst, previous):
+        """Validate a decision and chain it to the previous hash, without storing it."""
         if decision not in DECISIONS:
             raise ValueError(f"Unknown decision: {decision}")
         if decision == "Dismiss" and not reason.strip():
             raise ValueError("Give a reason when dismissing an alert.")
-        history = self.entries()
         entry = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                  "case_id": case_id, "decision": decision, "reason": reason.strip(),
                  "analyst": analyst.strip() or "analyst",
-                 "previous": history[-1]["hash"] if history else "0" * 64}
-        entry["hash"] = self._digest(entry)
+                 "previous": previous}
+        entry["hash"] = cls._digest(entry)
+        return entry
+
+    @classmethod
+    def verify_chain(cls, entries):
+        previous = "0" * 64
+        try:
+            for entry in entries:
+                if entry["previous"] != previous or entry["hash"] != cls._digest(entry):
+                    return False
+                previous = entry["hash"]
+        except (ValueError, KeyError, TypeError):
+            return False
+        return True
+
+    def record(self, case_id, decision, reason, analyst):
+        history = self.entries()
+        previous = history[-1]["hash"] if history else "0" * 64
+        entry = self.make_entry(case_id, decision, reason, analyst, previous)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry) + "\n")
         return entry
 
     def verify(self):
-        previous = "0" * 64
         try:
-            for entry in self.entries():
-                if entry["previous"] != previous or entry["hash"] != self._digest(entry):
-                    return False
-                previous = entry["hash"]
-        except (ValueError, KeyError):
+            return self.verify_chain(self.entries())
+        except ValueError:
             return False
-        return True

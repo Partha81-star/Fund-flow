@@ -55,3 +55,14 @@ def test_upload(client):
 
 def test_foreign_host_is_refused(client):
     assert client.get("/api/overview", headers={"host": "evil.example"}).status_code == 400
+
+
+def test_public_demo_stores_nothing_and_refuses_uploads(client, monkeypatch):
+    monkeypatch.setattr(api, "PUBLIC", True)
+    url = f"/api/cases/{first_case(client)['case_id']}/decision"
+    first = client.post(url, json={"decision": "Escalate"}).json()
+    second = client.post(url, json={"decision": "Request context", "previous": first["hash"]}).json()
+    assert client.post("/api/audit/verify", json={"entries": [first, second]}).json()["valid"]
+    assert not client.post("/api/audit/verify", json={"entries": [second]}).json()["valid"]
+    assert client.get("/api/audit").json()["entries"] == []
+    assert client.post("/api/upload", files={"file": ("t.csv", "a")}).status_code == 403

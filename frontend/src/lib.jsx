@@ -3,6 +3,19 @@ import { createContext, useContext, useEffect, useState } from 'react'
 export const Settings = createContext(null)
 export const useSettings = () => useContext(Settings)
 
+/** Public demo only: this visitor's decision log lives in their own browser. */
+export const localTrail = {
+  read: () => {
+    try {
+      return JSON.parse(localStorage.getItem('fundflow-audit')) || []
+    } catch {
+      return []
+    }
+  },
+  add: (entry) => localStorage.setItem('fundflow-audit', JSON.stringify([...localTrail.read(), entry])),
+  latest: (caseId) => localTrail.read().filter((e) => e.case_id === caseId).pop() || null,
+}
+
 export const inr = (v) => '₹' + Math.round(v).toLocaleString('en-IN')
 export const when = (iso) =>
   new Date(iso).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })

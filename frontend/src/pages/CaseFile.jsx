@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import Graph from '../Graph.jsx'
-import { Badge, inr, Loading, post, request, Stat, Table, transferColumns, useApi, useSettings, when } from '../lib.jsx'
+import { Badge, inr, Loading, localTrail, post, request, Stat, Table, transferColumns, useApi, useSettings, when } from '../lib.jsx'
 
 const TABS = ['Replay the money', 'Recovery plan', 'Evidence', 'Decision & report']
 
@@ -131,7 +131,8 @@ function Evidence({ data }) {
 }
 
 function Decide({ data, onSaved }) {
-  const { query, analyst } = useSettings()
+  const { query, analyst, isPublic } = useSettings()
+  const latest = isPublic ? localTrail.latest(data.case_id) : data.decision
   const [decision, setDecision] = useState('Escalate')
   const [reason, setReason] = useState('')
   const [error, setError] = useState('')
@@ -142,7 +143,9 @@ function Decide({ data, onSaved }) {
     setBusy(true)
     setError('')
     try {
-      await post(`/api/cases/${data.case_id}/decision`, query, { decision, reason, analyst })
+      const previous = isPublic ? localTrail.read().at(-1)?.hash : undefined
+      const entry = await post(`/api/cases/${data.case_id}/decision`, query, { decision, reason, analyst, previous })
+      if (isPublic) localTrail.add(entry)
       setReason('')
       onSaved()
     } catch (e) {
@@ -154,6 +157,7 @@ function Decide({ data, onSaved }) {
   const download = async () => {
     try {
       const report = await request(`/api/cases/${data.case_id}/report`, query)
+      if (isPublic) report.analyst_decision = latest
       const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }))
       const link = document.createElement('a')
       link.href = url
@@ -167,7 +171,7 @@ function Decide({ data, onSaved }) {
 
   return (
     <div className="card">
-      {data.decision && <div className="note">Latest decision: <strong>{data.decision.decision}</strong> by {data.decision.analyst}</div>}
+      {latest && <div className="note">Latest decision: <strong>{latest.decision}</strong> by {latest.analyst}</div>}
       <form onSubmit={save}>
         <div className="radios">
           {['Escalate', 'Dismiss', 'Request context'].map((d) => (
