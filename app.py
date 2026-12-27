@@ -1,560 +1,331 @@
-import streamlit as st
-import pandas as pd
-import numpy as np
-from datetime import datetime, timedelta
-import plotly.graph_objects as go
-import plotly.express as px
-from utils.data_generator import generate_sample_data
-from utils.fraud_detector import FraudDetector
-from utils.graph_analyzer import GraphAnalyzer
-from utils.chatbot import FraudDetectionChatbot
+"""Fund Flow Intelligence: investigation workbench for money-mule and layering networks."""
 import json
 
-# Page configuration
-st.set_page_config(
-    page_title="Fund Flow Intelligence System",
-    page_icon="🔍",
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
+import pandas as pd
+import plotly.express as px
+import streamlit as st
 
-# Custom CSS
+from utils.case_manager import DECISIONS, AuditLog, build_cases, draft_report, hold_plan, likely_source_transfer
+from utils.chatbot import HELP, FraudDetectionChatbot
+from utils.data_generator import generate_sample_data
+from utils.evaluation import evaluate
+from utils.fraud_detector import WEIGHTS, Config, FraudDetector
+from utils.graph_analyzer import COLORS, communities, network_figure, propagate_risk
+from utils.loader import derive_accounts, load_transactions
+
+st.set_page_config(page_title="Fund Flow Intelligence", page_icon="🔗", layout="wide")
+
 st.markdown("""
 <style>
-    .main-header {
-        font-size: 2.5rem;
-        font-weight: bold;
-        color: #1f77b4;
-        text-align: center;
-        padding: 1rem;
-        background: linear-gradient(90deg, #667eea 0%, #764ba2 100%);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
-    }
-    .metric-card {
-        background-color: #f0f2f6;
-        padding: 1rem;
-        border-radius: 0.5rem;
-        border-left: 4px solid #1f77b4;
-    }
-    .alert-high {
-        background-color: #ffebee;
-        padding: 1rem;
-        border-radius: 0.5rem;
-        border-left: 4px solid #f44336;
-    }
-    .alert-medium {
-        background-color: #fff3e0;
-        padding: 1rem;
-        border-radius: 0.5rem;
-        border-left: 4px solid #ff9800;
-    }
-    .alert-low {
-        background-color: #e8f5e9;
-        padding: 1rem;
-        border-radius: 0.5rem;
-        border-left: 4px solid #4caf50;
-    }
+.block-container {padding-top: 2.5rem; max-width: 1300px;}
+[data-testid="stMetric"] {background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:14px 18px;}
+[data-testid="stSidebar"] {background:#0f172a;}
+[data-testid="stSidebar"] p, [data-testid="stSidebar"] span, [data-testid="stSidebar"] label,
+[data-testid="stSidebar"] h1, [data-testid="stSidebar"] h2 {color:#e2e8f0;}
+[data-testid="stSidebar"] button p, [data-testid="stSidebar"] [data-testid="stFileUploader"] span {color:#0f172a;}
+.badge {display:inline-block; padding:3px 12px; border-radius:999px; color:#fff; font-size:.8rem; font-weight:600;}
 </style>
 """, unsafe_allow_html=True)
 
-# Initialize session state
-if 'data_loaded' not in st.session_state:
-    st.session_state.data_loaded = False
-if 'transactions' not in st.session_state:
-    st.session_state.transactions = None
-if 'accounts' not in st.session_state:
-    st.session_state.accounts = None
-if 'fraud_detector' not in st.session_state:
-    st.session_state.fraud_detector = None
-if 'graph_analyzer' not in st.session_state:
-    st.session_state.graph_analyzer = None
-if 'chatbot' not in st.session_state:
-    st.session_state.chatbot = FraudDetectionChatbot()
-if 'chat_history' not in st.session_state:
-    st.session_state.chat_history = []
+audit = AuditLog()
+LOGO = """<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40">
+<circle cx="8" cy="30" r="6" fill="#3b82f6"/><circle cx="20" cy="10" r="6" fill="#f59e0b"/>
+<circle cx="32" cy="28" r="6" fill="#ef4444"/><path d="M8 30L20 10L32 28" stroke="#94a3b8" stroke-width="2" fill="none"/>
+<text x="48" y="28" font-family="sans-serif" font-size="22" font-weight="700" fill="#f8fafc">Fund Flow</text></svg>"""
 
-def load_data():
-    """Load or generate sample data"""
-    with st.spinner("Generating intelligent sample data..."):
-        accounts, transactions = generate_sample_data()
-        st.session_state.accounts = accounts
-        st.session_state.transactions = transactions
-        st.session_state.fraud_detector = FraudDetector(transactions, accounts)
-        st.session_state.graph_analyzer = GraphAnalyzer(transactions, accounts)
-        st.session_state.data_loaded = True
+
+def inr(value):
+    """Indian digit grouping: ₹12,34,567."""
+    digits = str(int(round(value)))
+    head, tail = digits[:-3], digits[-3:]
+    while len(head) > 2:
+        tail, head = head[-2:] + "," + tail, head[:-2]
+    return "₹" + (head + "," if head else "") + tail
+
+
+def mask(account):
+    if not st.session_state.get("mask_ids") or account.startswith("EXT-"):
+        return account
+    return account[:3] + "•••" + account[-3:]
+
+
+def badge(level):
+    return f'<span class="badge" style="background:{COLORS[level]}">{level}</span>'
+
+
+def mask_frame(frame, columns=("sender", "receiver")):
+    frame = frame.copy()
+    for column in columns:
+        frame[column] = frame[column].map(mask)
+    return frame
+
+
+@st.cache_data(show_spinner="Analysing transfers…")
+def analyse(accounts, tx, config):
+    detector = FraudDetector(tx, accounts, Config(**config))
+    scores = detector.detect_fraud()
+    return scores, build_cases(tx, scores), detector.suppressed
+
+
+@st.cache_data(show_spinner="Generating synthetic data…")
+def sample():
+    return generate_sample_data()
+
+
+@st.cache_data(show_spinner="Running held-out evaluation…")
+def run_evaluation(tx, accounts, truth, days, budget):
+    return evaluate(tx, accounts, truth, days, budget)
+
+
+def sidebar():
+    st.sidebar.caption("Money-mule & layering network intelligence")
+    upload = st.sidebar.file_uploader("Analyse your own transfers (CSV)", type="csv",
+                                      help="Columns: txn_id, timestamp, sender, receiver, amount, channel. "
+                                           "IBM AMLworld files also work. Prefix unknown banks' accounts with EXT-.")
+    if upload is not None:
+        try:
+            tx, truth = load_transactions(upload)
+            accounts, source = derive_accounts(tx), upload.name
+        except (ValueError, pd.errors.ParserError, UnicodeDecodeError) as error:
+            st.sidebar.error(f"Could not read the file. {error}")
+            upload = None
+    if upload is None:
+        accounts, tx, truth = sample()
+        source = "Synthetic demo data"
+    threshold = st.sidebar.number_input("Structuring threshold (₹)", 10_000, 10_00_000,
+                                        int(Config.review_threshold), step=5_000)
+    st.sidebar.toggle("Mask account IDs", key="mask_ids")
+    st.sidebar.text_input("Analyst name", value="analyst", key="analyst")
+    st.sidebar.caption(f"Source: {source}\n\n{len(tx):,} transfers · {len(accounts):,} accounts")
+    scores, cases, suppressed = analyse(accounts, tx, Config(review_threshold=threshold).as_dict())
+    return {"accounts": accounts, "tx": tx, "truth": truth, "scores": scores,
+            "cases": cases, "suppressed": suppressed, "mask": mask}
+
+
+def overview():
+    data = st.session_state.data
+    tx, scores, cases = data["tx"], data["scores"], data["cases"]
+    st.title("Network risk overview")
+    st.caption("Find the mule network behind a transfer, not just the odd transfer.")
+    a, b, c, d = st.columns(4)
+    a.metric("Transfers analysed", f"{len(tx):,}")
+    b.metric("High-risk accounts", int((scores["risk_level"] == "HIGH").sum()))
+    c.metric("Open cases", len(cases))
+    d.metric("Value in case evidence", inr(sum(x["value"] for x in cases)))
+
+    left, right = st.columns([2, 1])
+    with left:
+        st.subheader("Review queue")
+        if not cases:
+            st.success("No account reached the review threshold.")
+        else:
+            st.dataframe(pd.DataFrame([{
+                "Rank": x["rank"], "Case": x["case_id"], "Level": x["level"], "Score": x["score"],
+                "Accounts": len(x["accounts"]), "Evidence value": inr(x["value"]),
+                "Signals": ", ".join(x["signals"])} for x in cases]), hide_index=True, width="stretch")
+    with right:
+        st.subheader("Signals firing")
+        counts = scores["patterns"].explode().value_counts()
+        if len(counts):
+            fig = px.bar(x=counts.values, y=counts.index, orientation="h", labels={"x": "Accounts", "y": ""})
+            fig.update_layout(height=330, margin=dict(l=0, r=0, t=0, b=0))
+            fig.update_yaxes(autorange="reversed")
+            st.plotly_chart(fig, width="stretch")
+    if data["suppressed"]:
+        st.info(f"{len(data['suppressed'])} payroll-like burst(s) were recognised as legitimate "
+                "and not flagged for velocity.")
+
+
+def case_file():
+    data = st.session_state.data
+    st.title("Case file")
+    cases = data["cases"]
+    if not cases:
+        st.info("There are no cases to investigate.")
+        return
+    by_id = {c["case_id"]: c for c in cases}
+    chosen = st.selectbox("Case", list(by_id), format_func=lambda i: (
+        f"#{by_id[i]['rank']} · {i} · {by_id[i]['level']} {by_id[i]['score']:.2f} · "
+        f"{len(by_id[i]['accounts'])} account(s)"))
+    case = by_id[chosen]
+    transfers = case["transfers"]
+    st.markdown(f"{badge(case['level'])} &nbsp; **{', '.join(case['signals'])}**", unsafe_allow_html=True)
+
+    trail_tab, hold_tab, evidence_tab, decide_tab = st.tabs(
+        ["Replay the money", "Recovery plan", "Evidence", "Decision & report"])
+    levels = dict(zip(data["scores"]["account_id"], data["scores"]["risk_level"]))
+    names = {a: mask(a) for a in set(data["tx"]["sender"]) | set(data["tx"]["receiver"])}
+
+    with trail_tab:
+        step = len(transfers)
+        if step > 1:
+            step = st.slider("Step through the transfers in time order", 1, len(transfers), len(transfers),
+                             key=f"step_{chosen}")
+        shown = transfers.iloc[:step]
+        st.plotly_chart(network_figure(shown, levels, names, 480), width="stretch")
+        last = shown.iloc[-1]
+        st.caption(f"{last.timestamp:%d %b %H:%M} · {mask(last.sender)} → {mask(last.receiver)} · "
+                   f"{inr(last.amount)} · ✕ marks accounts outside this data")
+
+    with hold_tab:
+        st.write("Pick the victim's payment. The engine follows that money forward for 24 hours and "
+                 "shows **how much to hold in each account**, so genuine balances stay usable.")
+        options = transfers["txn_id"].tolist()
+        lookup = transfers.set_index("txn_id")
+        source = st.selectbox("Disputed transfer", options, index=options.index(likely_source_transfer(case)),
+                              format_func=lambda t: f"{t} · {mask(lookup.at[t, 'sender'])} → "
+                                                    f"{mask(lookup.at[t, 'receiver'])} · {inr(lookup.at[t, 'amount'])}",
+                              key=f"source_{chosen}")
+        trail, plan, external = hold_plan(data["tx"], source)
+        amount = float(lookup.at[source, "amount"])
+        held, lost = sum(p["hold_amount"] for p in plan), sum(external.values())
+        a, b, c = st.columns(3)
+        a.metric("Disputed amount", inr(amount))
+        b.metric(f"Still traceable here ({held / amount:.0%})", inr(held))
+        c.metric("Left this institution", inr(lost))
+        if plan:
+            st.dataframe(pd.DataFrame([{"Account": mask(p["account_id"]), "Hold only": inr(p["hold_amount"]),
+                                        "Account risk": levels.get(p["account_id"], "LOW")}
+                                       for p in plan]), hide_index=True, width="stretch")
+        for account, value in external.items():
+            st.warning(f"Blind spot: {inr(value)} went to {account}. Request context from that institution.")
+        with st.expander(f"Traced trail ({len(trail)} hops)"):
+            st.dataframe(mask_frame(trail)[["hop", "timestamp", "sender", "receiver", "amount", "traced"]],
+                         hide_index=True, width="stretch")
+        st.caption("Assumes received money is spent first. A hold is a recommendation for an authorised officer.")
+
+    with evidence_tab:
+        rows = data["scores"].set_index("account_id")
+        for account in case["accounts"]:
+            row = rows.loc[account]
+            with st.expander(f"{mask(account)} · {row['fraud_score']:.2f} {row['risk_level']}"):
+                for signal, ids in row["evidence"].items():
+                    st.markdown(f"**{signal}** (+{WEIGHTS[signal]:.2f})")
+                    st.dataframe(mask_frame(data["tx"][data["tx"]["txn_id"].isin(ids)]),
+                                 hide_index=True, width="stretch")
+
+    with decide_tab:
+        history = [e for e in audit.entries() if e["case_id"] == chosen]
+        if history:
+            st.info(f"Latest decision: **{history[-1]['decision']}** by {history[-1]['analyst']}")
+        with st.form(f"decision_{chosen}", clear_on_submit=True):
+            decision = st.radio("Decision", DECISIONS, horizontal=True)
+            reason = st.text_area("Reason (required to dismiss)")
+            if st.form_submit_button("Record decision", type="primary"):
+                try:
+                    audit.record(chosen, decision, reason, st.session_state.analyst)
+                    st.rerun()
+                except ValueError as error:
+                    st.error(str(error))
+        report = draft_report(case, history[-1] if history else None, mask)
+        st.download_button("Download draft case report (JSON)", json.dumps(report, indent=2),
+                           file_name=f"{chosen}.json", mime="application/json")
+
+
+def network():
+    data = st.session_state.data
+    st.title("Network explorer")
+    tx, scores = data["tx"], data["scores"]
+    levels = dict(zip(scores["account_id"], scores["risk_level"]))
+    left, right = st.columns([1, 3])
+    with left:
+        view = st.radio("View", ["Flagged neighbourhood", "Communities", "Risk exposure"])
+        minimum = st.slider("Minimum transfer (₹)", 0, 2_00_000, 25_000, step=5_000)
+    large = tx[tx["amount"] >= minimum]
+    flagged = set(scores[scores["risk_level"] != "LOW"]["account_id"])
+    with right:
+        if view == "Flagged neighbourhood":
+            edges = large[large["sender"].isin(flagged) | large["receiver"].isin(flagged)]
+        elif view == "Communities":
+            groups = [g for g in communities(large) if g & flagged] if len(large) else []
+            if not groups:
+                st.info("No community contains a flagged account.")
+                return
+            groups.sort(key=lambda g: (-len(g & flagged), len(g)))
+            index = st.selectbox("Louvain community", range(len(groups)), format_func=lambda i: (
+                f"Community {i + 1}: {len(groups[i])} accounts, {len(groups[i] & flagged)} flagged"))
+            edges = large[large["sender"].isin(groups[index]) & large["receiver"].isin(groups[index])]
+        else:
+            seeds = set(scores[scores["risk_level"] == "HIGH"]["account_id"])
+            exposure = propagate_risk(tx, seeds)
+            st.write("Accounts not rated HIGH that sit closest downstream of HIGH-risk money "
+                     "(personalised PageRank). Exposure is a lead, not a score against them.")
+            st.dataframe(pd.DataFrame([{"Account": mask(a), "Exposure": v, "Own level": levels.get(a, "EXTERNAL")}
+                                       for a, v in sorted(exposure.items(), key=lambda x: -x[1])[:20]]),
+                         hide_index=True, width="stretch")
+            return
+        if len(edges) > 400:
+            st.caption(f"Showing the 400 largest of {len(edges):,} transfers.")
+            edges = edges.nlargest(400, "amount")
+        names = {a: mask(a) for a in set(edges["sender"]) | set(edges["receiver"])}
+        st.plotly_chart(network_figure(edges, levels, names, 620), width="stretch")
+
+
+def evaluation():
+    data = st.session_state.data
+    st.title("Does the graph approach help?")
+    st.write("Three ways of choosing which accounts an analyst reviews, on the same review budget, "
+             "measured on a later held-out period.")
+    if not data["truth"]:
+        st.info("This file has no fraud labels, so there is nothing to measure against.")
+        return
+    a, b = st.columns(2)
+    days = a.slider("Held-out period (days)", 14, 45, 30)
+    budget = b.slider("Review budget (accounts)", 10, 60, 20)
+    result = run_evaluation(data["tx"], data["accounts"], data["truth"], days, budget)
+    if result is None:
+        st.info("The held-out period has no labelled cases.")
+        return
+    table, positives = result
+    fig = px.bar(table, x="Approach", y=["True cases found", "False escalations"], barmode="group")
+    fig.update_layout(legend_title="", yaxis_title="Accounts")
+    st.plotly_chart(fig, width="stretch")
+    st.dataframe(table.style.format({"Precision": "{:.0%}", "Recall": "{:.0%}"}), hide_index=True, width="stretch")
+    st.warning(f"{positives} labelled accounts were active in the period. On synthetic data this is a "
+               "simulation: we injected the patterns the signals look for, so it is not evidence of "
+               "real-world accuracy.")
+
+
+def assistant():
+    st.title("Case assistant")
+    st.caption("Rule-based answers from the loaded data. Nothing is sent to an external service. " + HELP)
+    history = st.session_state.setdefault("chat", [])
+    for message in history:
+        st.chat_message(message["role"]).markdown(message["content"])
+    question = st.chat_input("Ask about accounts, cases or signals")
+    if question:
+        answer = FraudDetectionChatbot().get_response(question, st.session_state.data)
+        history += [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
+        st.rerun()
+
+
+def audit_trail():
+    st.title("Audit trail")
+    entries = audit.entries()
+    if not entries:
+        st.info("No decisions recorded yet. Open a case file and record one.")
+        return
+    if audit.verify():
+        st.success(f"Hash chain verified: {len(entries)} decision(s), no tampering detected.")
+    else:
+        st.error("Hash chain is broken. The log was edited outside the application.")
+    st.dataframe(pd.DataFrame(entries)[["time", "case_id", "decision", "reason", "analyst", "hash"]],
+                 hide_index=True, width="stretch")
+
 
 def main():
-    st.markdown('<h1 class="main-header">🔍 Fund Flow Intelligence System</h1>', unsafe_allow_html=True)
-    st.markdown("### AI-Powered Fraud Detection & Fund Tracking Platform")
-    
-    # Sidebar
-    with st.sidebar:
-        st.image("https://img.icons8.com/fluency/96/000000/bank-building.png", width=80)
-        st.title("Navigation")
-        
-        page = st.radio(
-            "Select Module",
-            ["🏠 Dashboard", "🕸️ Network Analysis", "🎯 Fraud Detection", 
-             "📊 Pattern Analysis", "📝 Case Reports", "💬 AI Assistant"]
-        )
-        
-        st.divider()
-        
-        if not st.session_state.data_loaded:
-            if st.button("🚀 Load Data", use_container_width=True):
-                load_data()
-                st.success("Data loaded successfully!")
-                st.rerun()
-        else:
-            st.success("✅ System Active")
-            if st.button("🔄 Refresh Data", use_container_width=True):
-                load_data()
-                st.rerun()
-        
-        st.divider()
-        st.info("**System Status**\n\n✓ Real-time monitoring\n✓ ML models active\n✓ Graph analytics ready")
-    
-    if not st.session_state.data_loaded:
-        st.warning("⚠️ Please load data from the sidebar to begin analysis")
-        return
-    
-    # Route to different pages
-    if page == "🏠 Dashboard":
-        show_dashboard()
-    elif page == "🕸️ Network Analysis":
-        show_network_analysis()
-    elif page == "🎯 Fraud Detection":
-        show_fraud_detection()
-    elif page == "📊 Pattern Analysis":
-        show_pattern_analysis()
-    elif page == "📝 Case Reports":
-        show_case_reports()
-    elif page == "💬 AI Assistant":
-        show_chatbot()
+    st.logo(LOGO, size="large")
+    page = st.navigation([
+        st.Page(overview, title="Overview", icon=":material/dashboard:", default=True),
+        st.Page(case_file, title="Case file", icon=":material/folder_open:"),
+        st.Page(network, title="Network explorer", icon=":material/hub:"),
+        st.Page(evaluation, title="Evaluation", icon=":material/science:"),
+        st.Page(assistant, title="Assistant", icon=":material/chat:"),
+        st.Page(audit_trail, title="Audit trail", icon=":material/verified_user:"),
+    ])
+    st.session_state.data = sidebar()
+    page.run()
 
-def show_dashboard():
-    """Main dashboard with key metrics and alerts"""
-    st.header("Executive Dashboard")
-    
-    transactions = st.session_state.transactions
-    accounts = st.session_state.accounts
-    fraud_detector = st.session_state.fraud_detector
-    
-    # Detect fraud
-    fraud_scores = fraud_detector.detect_fraud()
-    high_risk = fraud_scores[fraud_scores['risk_level'] == 'HIGH']
-    medium_risk = fraud_scores[fraud_scores['risk_level'] == 'MEDIUM']
-    
-    # Key metrics
-    col1, col2, col3, col4 = st.columns(4)
-    
-    with col1:
-        st.metric(
-            "Total Transactions",
-            f"{len(transactions):,}",
-            f"+{len(transactions[transactions['timestamp'] > (datetime.now() - timedelta(days=1))])} today"
-        )
-    
-    with col2:
-        total_volume = transactions['amount'].sum()
-        st.metric(
-            "Total Volume",
-            f"${total_volume:,.0f}",
-            f"${transactions[transactions['timestamp'] > (datetime.now() - timedelta(days=1))]['amount'].sum():,.0f} today"
-        )
-    
-    with col3:
-        st.metric(
-            "High Risk Alerts",
-            len(high_risk),
-            delta=f"{len(high_risk)} critical",
-            delta_color="inverse"
-        )
-    
-    with col4:
-        st.metric(
-            "Active Accounts",
-            len(accounts),
-            f"{len(accounts[accounts['status'] == 'active'])} active"
-        )
-    
-    st.divider()
-    
-    # Risk distribution
-    col1, col2 = st.columns(2)
-    
-    with col1:
-        st.subheader("Risk Distribution")
-        risk_counts = fraud_scores['risk_level'].value_counts()
-        fig = px.pie(
-            values=risk_counts.values,
-            names=risk_counts.index,
-            color=risk_counts.index,
-            color_discrete_map={'HIGH': '#f44336', 'MEDIUM': '#ff9800', 'LOW': '#4caf50'},
-            hole=0.4
-        )
-        fig.update_layout(height=300)
-        st.plotly_chart(fig, use_container_width=True)
-    
-    with col2:
-        st.subheader("Transaction Volume Trend")
-        daily_volume = transactions.groupby(transactions['timestamp'].dt.date)['amount'].sum().reset_index()
-        fig = px.line(daily_volume, x='timestamp', y='amount', markers=True)
-        fig.update_layout(height=300, xaxis_title="Date", yaxis_title="Volume ($)")
-        st.plotly_chart(fig, use_container_width=True)
-    
-    # High priority alerts
-    st.subheader("🚨 High Priority Alerts")
-    if len(high_risk) > 0:
-        for idx, alert in high_risk.head(5).iterrows():
-            with st.expander(f"⚠️ Alert #{alert['account_id']} - Risk Score: {alert['fraud_score']:.2f}"):
-                col1, col2, col3 = st.columns(3)
-                with col1:
-                    st.write(f"**Account:** {alert['account_id']}")
-                    st.write(f"**Risk Level:** {alert['risk_level']}")
-                with col2:
-                    st.write(f"**Fraud Score:** {alert['fraud_score']:.2f}")
-                    st.write(f"**Patterns:** {', '.join(alert['patterns'])}")
-                with col3:
-                    if st.button(f"Investigate", key=f"inv_{idx}"):
-                        st.info("Investigation module would open here")
-    else:
-        st.success("No high-risk alerts at this time")
-
-def show_network_analysis():
-    """Network graph visualization"""
-    st.header("Fund Flow Network Analysis")
-    
-    graph_analyzer = st.session_state.graph_analyzer
-    
-    col1, col2 = st.columns([2, 1])
-    
-    with col2:
-        st.subheader("Analysis Options")
-        analysis_type = st.selectbox(
-            "Select Analysis",
-            ["Complete Network", "Suspicious Clusters", "High-Value Flows", "Circular Transactions"]
-        )
-        
-        min_amount = st.slider("Minimum Transaction Amount", 0, 50000, 5000)
-        max_nodes = st.slider("Maximum Nodes to Display", 10, 100, 50)
-        
-        if st.button("Generate Network Graph", use_container_width=True):
-            st.session_state.generate_graph = True
-    
-    with col1:
-        st.subheader("Interactive Network Visualization")
-        
-        if 'generate_graph' in st.session_state and st.session_state.generate_graph:
-            with st.spinner("Building network graph..."):
-                fig = graph_analyzer.create_network_graph(
-                    min_amount=min_amount,
-                    max_nodes=max_nodes,
-                    analysis_type=analysis_type
-                )
-                st.plotly_chart(fig, use_container_width=True)
-        else:
-            st.info("Click 'Generate Network Graph' to visualize fund flows")
-    
-    # Network metrics
-    st.divider()
-    st.subheader("Network Metrics")
-    
-    metrics = graph_analyzer.calculate_network_metrics()
-    
-    col1, col2, col3, col4 = st.columns(4)
-    with col1:
-        st.metric("Total Nodes", metrics['total_nodes'])
-    with col2:
-        st.metric("Total Edges", metrics['total_edges'])
-    with col3:
-        st.metric("Avg Connections", f"{metrics['avg_degree']:.1f}")
-    with col4:
-        st.metric("Suspicious Clusters", metrics['clusters'])
-
-def show_fraud_detection():
-    """Detailed fraud detection analysis"""
-    st.header("Advanced Fraud Detection")
-    
-    fraud_detector = st.session_state.fraud_detector
-    fraud_scores = fraud_detector.detect_fraud()
-    
-    # Filters
-    col1, col2, col3 = st.columns(3)
-    with col1:
-        risk_filter = st.multiselect(
-            "Risk Level",
-            ["HIGH", "MEDIUM", "LOW"],
-            default=["HIGH", "MEDIUM"]
-        )
-    with col2:
-        pattern_filter = st.multiselect(
-            "Fraud Pattern",
-            ["Rapid Layering", "Circular Transaction", "Structuring", "Dormant Activation", "Profile Mismatch"],
-            default=[]
-        )
-    with col3:
-        min_score = st.slider("Minimum Fraud Score", 0.0, 1.0, 0.5)
-    
-    # Filter data
-    filtered_scores = fraud_scores[fraud_scores['risk_level'].isin(risk_filter)]
-    filtered_scores = filtered_scores[filtered_scores['fraud_score'] >= min_score]
-    
-    if pattern_filter:
-        filtered_scores = filtered_scores[
-            filtered_scores['patterns'].apply(lambda x: any(p in x for p in pattern_filter))
-        ]
-    
-    st.subheader(f"Detected Cases: {len(filtered_scores)}")
-    
-    # Display results
-    for idx, row in filtered_scores.iterrows():
-        risk_class = f"alert-{row['risk_level'].lower()}"
-        with st.container():
-            st.markdown(f'<div class="{risk_class}">', unsafe_allow_html=True)
-            col1, col2, col3, col4 = st.columns([2, 2, 2, 1])
-            
-            with col1:
-                st.write(f"**Account ID:** {row['account_id']}")
-                st.write(f"**Risk Level:** {row['risk_level']}")
-            
-            with col2:
-                st.write(f"**Fraud Score:** {row['fraud_score']:.3f}")
-                st.write(f"**Transaction Count:** {row['transaction_count']}")
-            
-            with col3:
-                st.write(f"**Total Amount:** ${row['total_amount']:,.2f}")
-                st.write(f"**Patterns:** {', '.join(row['patterns'][:2])}")
-            
-            with col4:
-                if st.button("📋 Report", key=f"report_{idx}"):
-                    st.session_state.selected_case = row
-                    st.success("Case selected for reporting")
-            
-            st.markdown('</div>', unsafe_allow_html=True)
-            st.write("")
-
-def show_pattern_analysis():
-    """Pattern analysis and insights"""
-    st.header("Fraud Pattern Analysis")
-    
-    fraud_detector = st.session_state.fraud_detector
-    transactions = st.session_state.transactions
-    
-    tab1, tab2, tab3 = st.tabs(["Temporal Patterns", "Amount Patterns", "Behavioral Patterns"])
-    
-    with tab1:
-        st.subheader("Transaction Timing Analysis")
-        
-        # Hourly distribution
-        transactions['hour'] = transactions['timestamp'].dt.hour
-        hourly_dist = transactions.groupby('hour').size()
-        
-        fig = px.bar(x=hourly_dist.index, y=hourly_dist.values, 
-                     labels={'x': 'Hour of Day', 'y': 'Transaction Count'},
-                     title="Transaction Distribution by Hour")
-        st.plotly_chart(fig, use_container_width=True)
-        
-        # Day of week
-        transactions['day'] = transactions['timestamp'].dt.day_name()
-        day_order = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
-        day_dist = transactions.groupby('day').size().reindex(day_order)
-        
-        fig = px.bar(x=day_dist.index, y=day_dist.values,
-                     labels={'x': 'Day of Week', 'y': 'Transaction Count'},
-                     title="Transaction Distribution by Day")
-        st.plotly_chart(fig, use_container_width=True)
-    
-    with tab2:
-        st.subheader("Amount Distribution Analysis")
-        
-        col1, col2 = st.columns(2)
-        
-        with col1:
-            fig = px.histogram(transactions, x='amount', nbins=50,
-                             title="Transaction Amount Distribution")
-            fig.update_layout(xaxis_title="Amount ($)", yaxis_title="Frequency")
-            st.plotly_chart(fig, use_container_width=True)
-        
-        with col2:
-            # Structuring detection (amounts just below threshold)
-            threshold = 10000
-            near_threshold = transactions[
-                (transactions['amount'] >= threshold * 0.8) & 
-                (transactions['amount'] < threshold)
-            ]
-            
-            st.metric("Potential Structuring Cases", len(near_threshold))
-            st.write(f"Transactions between ${threshold * 0.8:,.0f} and ${threshold:,.0f}")
-            
-            if len(near_threshold) > 0:
-                fig = px.scatter(near_threshold, x='timestamp', y='amount',
-                               title="Potential Structuring Transactions")
-                st.plotly_chart(fig, use_container_width=True)
-    
-    with tab3:
-        st.subheader("Behavioral Pattern Detection")
-        
-        patterns = fraud_detector.detect_patterns()
-        
-        for pattern_type, cases in patterns.items():
-            with st.expander(f"{pattern_type} - {len(cases)} cases detected"):
-                if len(cases) > 0:
-                    st.dataframe(cases.head(10), use_container_width=True)
-                else:
-                    st.info("No cases detected for this pattern")
-
-def show_case_reports():
-    """Generate investigation reports"""
-    st.header("Case Report Generator")
-    
-    fraud_detector = st.session_state.fraud_detector
-    fraud_scores = fraud_detector.detect_fraud()
-    
-    st.subheader("Select Case for Report")
-    
-    high_risk_cases = fraud_scores[fraud_scores['risk_level'] == 'HIGH']
-    
-    if len(high_risk_cases) > 0:
-        selected_account = st.selectbox(
-            "Select Account",
-            high_risk_cases['account_id'].tolist()
-        )
-        
-        if st.button("Generate FIU Report", use_container_width=True):
-            case_data = fraud_scores[fraud_scores['account_id'] == selected_account].iloc[0]
-            
-            report = fraud_detector.generate_fiu_report(selected_account, case_data)
-            
-            st.success("Report Generated Successfully!")
-            
-            # Display report
-            st.markdown("---")
-            st.markdown(f"### Financial Intelligence Unit Report")
-            st.markdown(f"**Report ID:** {report['report_id']}")
-            st.markdown(f"**Generated:** {report['timestamp']}")
-            st.markdown(f"**Priority:** {report['priority']}")
-            
-            st.markdown("#### Case Summary")
-            st.write(report['summary'])
-            
-            st.markdown("#### Account Details")
-            col1, col2 = st.columns(2)
-            with col1:
-                st.write(f"**Account ID:** {report['account_id']}")
-                st.write(f"**Risk Score:** {report['risk_score']:.3f}")
-            with col2:
-                st.write(f"**Transaction Count:** {report['transaction_count']}")
-                st.write(f"**Total Amount:** ${report['total_amount']:,.2f}")
-            
-            st.markdown("#### Detected Patterns")
-            for pattern in report['patterns']:
-                st.write(f"- {pattern}")
-            
-            st.markdown("#### Recommendations")
-            for rec in report['recommendations']:
-                st.write(f"- {rec}")
-            
-            # Download button
-            report_json = json.dumps(report, indent=2, default=str)
-            st.download_button(
-                "📥 Download Report (JSON)",
-                report_json,
-                file_name=f"FIU_Report_{selected_account}_{datetime.now().strftime('%Y%m%d')}.json",
-                mime="application/json"
-            )
-    else:
-        st.info("No high-risk cases available for reporting")
-
-def show_chatbot():
-    """AI-powered chatbot assistant"""
-    st.header("💬 AI Fraud Detection Assistant")
-    
-    st.markdown("""
-    Ask me anything about:
-    - Fraud detection patterns and alerts
-    - Transaction analysis and trends
-    - System metrics and statistics
-    - Investigation recommendations
-    """)
-    
-    # Chat interface
-    chat_container = st.container()
-    
-    with chat_container:
-        for message in st.session_state.chat_history:
-            if message['role'] == 'user':
-                st.markdown(f"**You:** {message['content']}")
-            else:
-                st.markdown(f"**Assistant:** {message['content']}")
-            st.markdown("---")
-    
-    # Input
-    user_input = st.text_input("Ask a question:", key="chat_input")
-    
-    col1, col2 = st.columns([1, 5])
-    with col1:
-        send_button = st.button("Send", use_container_width=True)
-    
-    if send_button and user_input:
-        # Add user message
-        st.session_state.chat_history.append({
-            'role': 'user',
-            'content': user_input
-        })
-        
-        # Get context
-        context = {
-            'transactions': st.session_state.transactions,
-            'accounts': st.session_state.accounts,
-            'fraud_scores': st.session_state.fraud_detector.detect_fraud()
-        }
-        
-        # Get response
-        response = st.session_state.chatbot.get_response(user_input, context)
-        
-        # Add assistant message
-        st.session_state.chat_history.append({
-            'role': 'assistant',
-            'content': response
-        })
-        
-        st.rerun()
-    
-    # Quick questions
-    st.subheader("Quick Questions")
-    col1, col2 = st.columns(2)
-    
-    with col1:
-        if st.button("How many high-risk alerts?", use_container_width=True):
-            st.session_state.chat_history.append({
-                'role': 'user',
-                'content': "How many high-risk alerts are there?"
-            })
-            st.rerun()
-        
-        if st.button("What are common fraud patterns?", use_container_width=True):
-            st.session_state.chat_history.append({
-                'role': 'user',
-                'content': "What are the most common fraud patterns detected?"
-            })
-            st.rerun()
-    
-    with col2:
-        if st.button("Show transaction trends", use_container_width=True):
-            st.session_state.chat_history.append({
-                'role': 'user',
-                'content': "What are the current transaction trends?"
-            })
-            st.rerun()
-        
-        if st.button("Explain risk scoring", use_container_width=True):
-            st.session_state.chat_history.append({
-                'role': 'user',
-                'content': "How does the risk scoring system work?"
-            })
-            st.rerun()
 
 if __name__ == "__main__":
     main()
