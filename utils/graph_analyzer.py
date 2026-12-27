@@ -1,13 +1,9 @@
-"""Transaction graph: time-ordered cycles and trails, communities, risk propagation, plots."""
+"""Transaction graph: time-ordered cycles and trails, communities, risk propagation."""
 from collections import defaultdict
 
 import networkx as nx
 import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
-
-COLORS = {"HIGH": "#dc2626", "MEDIUM": "#d97706", "LOW": "#64748b", "EXTERNAL": "#111827"}
-
 
 def build_graph(tx):
     """Directed multigraph: accounts are nodes, each dated transfer is an edge."""
@@ -121,39 +117,3 @@ def propagate_risk(tx, seeds):
     others = {n: v for n, v in rank.items() if n not in start and v > 1e-6}
     top = max(others.values(), default=1)
     return {n: round(v / top, 3) for n, v in others.items()}
-
-
-def network_figure(edges, risk, labels=None, height=560):
-    """Draw a transfer table. ``risk`` maps account -> level; EXT- nodes are blind spots."""
-    labels = labels or {}
-    graph = nx.DiGraph()
-    for (s, r), g in edges.groupby(["sender", "receiver"]):
-        graph.add_edge(s, r, amount=g["amount"].sum(), count=len(g))
-    fig = go.Figure()
-    if graph.number_of_nodes():
-        pos = nx.spring_layout(graph, seed=7, k=1.6 / np.sqrt(graph.number_of_nodes()), iterations=80)
-        arrows = []
-        for s, r in graph.edges():
-            (x0, y0), (x1, y1) = pos[s], pos[r]
-            arrows.append(dict(x=x1, y=y1, ax=x0, ay=y0, xref="x", yref="y", axref="x", ayref="y",
-                               arrowhead=3, arrowsize=1.1, arrowwidth=1.3, arrowcolor="#94a3b8",
-                               standoff=11, startstandoff=11, text=""))
-        # Set all arrows at once: adding them one by one is quadratic in Plotly.
-        fig.update_layout(annotations=arrows)
-        nodes = list(graph.nodes)
-        level = ["EXTERNAL" if n.startswith("EXT-") else risk.get(n, "LOW") for n in nodes]
-        hover = [f"{labels.get(n, n)}<br>{'Outside this data' if lv == 'EXTERNAL' else lv + ' risk'}"
-                 f"<br>In: ₹{graph.in_degree(n, weight='amount'):,.0f}"
-                 f"<br>Out: ₹{graph.out_degree(n, weight='amount'):,.0f}" for n, lv in zip(nodes, level)]
-        fig.add_trace(go.Scatter(
-            x=[pos[n][0] for n in nodes], y=[pos[n][1] for n in nodes],
-            mode="markers+text" if len(nodes) <= 40 else "markers",
-            text=[labels.get(n, n) for n in nodes], textposition="top center",
-            hovertext=hover, hoverinfo="text",
-            marker=dict(size=20, color=[COLORS[lv] for lv in level],
-                        symbol=["x" if lv == "EXTERNAL" else "circle" for lv in level],
-                        line=dict(width=2, color="white"))))
-    fig.update_layout(height=height, showlegend=False, margin=dict(l=10, r=10, t=10, b=10),
-                      plot_bgcolor="white", paper_bgcolor="white",
-                      xaxis=dict(visible=False), yaxis=dict(visible=False))
-    return fig

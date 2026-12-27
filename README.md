@@ -8,10 +8,14 @@ An investigation workbench for money-mule and layered transaction networks, buil
 
 ```bash
 pip install -r requirements.txt
-streamlit run app.py
+python -m server
 ```
 
-Tests: `pip install pytest && python -m pytest`
+It opens in your browser (http://localhost:8420, or the next free port). The built frontend is included, so Node is not needed to run it.
+
+To change the UI: `cd frontend && npm install && npm run dev` (with `python -m server` running), then `npm run build`.
+
+Tests: `pip install pytest httpx && python -m pytest`
 
 ## What it does
 
@@ -73,7 +77,8 @@ Pilot path beyond this: score dated windows in batches, update incrementally, an
 ## Layout
 
 ```
-app.py                  Streamlit interface
+frontend/               React interface (Vite, Cytoscape.js)
+server/api.py           FastAPI, also serves the built frontend
 utils/fraud_detector.py Seven signals and scoring
 utils/graph_analyzer.py Cycles, money trails, communities, PageRank
 utils/case_manager.py   Cases, hold plan, reports, audit log
@@ -85,4 +90,4 @@ tests/                  Engine and page smoke tests
 
 ## Open-source components
 
-NetworkX, scikit-learn, Streamlit, Plotly, pandas, NumPy, SciPy, Faker.
+FastAPI, Uvicorn, React, React Router, Vite, Cytoscape.js, NetworkX, scikit-learn, pandas, NumPy, SciPy, Faker.

@@ -19,25 +19,14 @@ def check_python_version():
 
 def check_dependencies():
     """Check if all required packages are installed"""
-    required_packages = [
-        'streamlit',
-        'pandas',
-        'numpy',
-        'plotly',
-        'networkx',
-        'sklearn',
-        'faker',
-        'scipy'
-    ]
+    required_packages = ['fastapi', 'uvicorn', 'multipart', 'pandas', 'numpy',
+                         'networkx', 'sklearn', 'faker', 'scipy']
     
     missing_packages = []
     
     for package in required_packages:
         try:
-            if package == 'sklearn':
-                __import__('sklearn')
-            else:
-                __import__(package)
+            __import__(package)
             print(f"✓ {package} is installed")
         except ImportError:
             print(f"❌ {package} is NOT installed")
@@ -50,7 +39,8 @@ def check_files():
     import os
     
     required_files = [
-        'app.py',
+        'server/api.py',
+        'frontend/dist/index.html',
         'requirements.txt',
         'utils/data_generator.py',
         'utils/fraud_detector.py',
@@ -96,7 +86,7 @@ def main():
         print("✅ All checks passed! You're ready to run the application.")
         print()
         print("To start the application, run:")
-        print("  streamlit run app.py")
+        print("  python -m server")
         print()
         print("Or on Windows, double-click: run.bat")
         return True

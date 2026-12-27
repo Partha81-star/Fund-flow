@@ -4,4 +4,4 @@ __pycache__/
 venv/
 data/
 .pytest_cache/
-.streamlit/secrets.toml
+node_modules/
