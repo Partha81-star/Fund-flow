@@ -77,6 +77,26 @@ def run_evaluation(tx, accounts, truth, days, budget):
     return evaluate(tx, accounts, truth, days, budget)
 
 
+@st.cache_data(show_spinner="Drawing network…", max_entries=64)
+def figure(edges, risk, labels, height):
+    return network_figure(edges, risk, labels, height)
+
+
+@st.fragment
+def replay(case, levels, names):
+    """A fragment, so moving the slider redraws only this graph."""
+    transfers = case["transfers"]
+    step = len(transfers)
+    if step > 1:
+        step = st.slider("Step through the transfers in time order", 1, len(transfers), len(transfers),
+                         key=f"step_{case['case_id']}")
+    shown = transfers.iloc[:step]
+    st.plotly_chart(figure(shown, levels, names, 480), width="stretch")
+    last = shown.iloc[-1]
+    st.caption(f"{last.timestamp:%d %b %H:%M} · {mask(last.sender)} → {mask(last.receiver)} · "
+               f"{inr(last.amount)} · ✕ marks accounts outside this data")
+
+
 def sidebar():
     st.sidebar.caption("Money-mule & layering network intelligence")
     upload = st.sidebar.file_uploader("Analyse your own transfers (CSV)", type="csv",
@@ -157,15 +177,7 @@ def case_file():
     names = {a: mask(a) for a in set(data["tx"]["sender"]) | set(data["tx"]["receiver"])}
 
     with trail_tab:
-        step = len(transfers)
-        if step > 1:
-            step = st.slider("Step through the transfers in time order", 1, len(transfers), len(transfers),
-                             key=f"step_{chosen}")
-        shown = transfers.iloc[:step]
-        st.plotly_chart(network_figure(shown, levels, names, 480), width="stretch")
-        last = shown.iloc[-1]
-        st.caption(f"{last.timestamp:%d %b %H:%M} · {mask(last.sender)} → {mask(last.receiver)} · "
-                   f"{inr(last.amount)} · ✕ marks accounts outside this data")
+        replay(case, levels, names)
 
     with hold_tab:
         st.write("Pick the victim's payment. The engine follows that money forward for 24 hours and "
@@ -258,7 +270,7 @@ def network():
             st.caption(f"Showing the 400 largest of {len(edges):,} transfers.")
             edges = edges.nlargest(400, "amount")
         names = {a: mask(a) for a in set(edges["sender"]) | set(edges["receiver"])}
-        st.plotly_chart(network_figure(edges, levels, names, 620), width="stretch")
+        st.plotly_chart(figure(edges, levels, names, 620), width="stretch")
 
 
 def evaluation():

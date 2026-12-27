@@ -132,11 +132,14 @@ def network_figure(edges, risk, labels=None, height=560):
     fig = go.Figure()
     if graph.number_of_nodes():
         pos = nx.spring_layout(graph, seed=7, k=1.6 / np.sqrt(graph.number_of_nodes()), iterations=80)
-        for s, r, d in graph.edges(data=True):
+        arrows = []
+        for s, r in graph.edges():
             (x0, y0), (x1, y1) = pos[s], pos[r]
-            fig.add_annotation(x=x1, y=y1, ax=x0, ay=y0, xref="x", yref="y", axref="x", ayref="y",
+            arrows.append(dict(x=x1, y=y1, ax=x0, ay=y0, xref="x", yref="y", axref="x", ayref="y",
                                arrowhead=3, arrowsize=1.1, arrowwidth=1.3, arrowcolor="#94a3b8",
-                               standoff=11, startstandoff=11, text="")
+                               standoff=11, startstandoff=11, text=""))
+        # Set all arrows at once: adding them one by one is quadratic in Plotly.
+        fig.update_layout(annotations=arrows)
         nodes = list(graph.nodes)
         level = ["EXTERNAL" if n.startswith("EXT-") else risk.get(n, "LOW") for n in nodes]
         hover = [f"{labels.get(n, n)}<br>{'Outside this data' if lv == 'EXTERNAL' else lv + ' risk'}"
