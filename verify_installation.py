@@ -5,6 +5,8 @@ Run this to check if all dependencies are properly installed
 
 import sys
 
+sys.stdout.reconfigure(encoding="utf-8")
+
 def check_python_version():
     """Check Python version"""
     version = sys.version_info
